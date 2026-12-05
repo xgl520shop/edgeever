@@ -1,14 +1,11 @@
 import type { createMobileEdgeEverClient, ListMemosResponse, MemoFilterMode, MemoSortMode } from "@edgeever/client/mobile";
 import {
-  buildClientSearchPlan,
-  buildSqliteClientSearchClauses,
   hasSyncStateReset,
   isSyncMetadataInitialized,
   splitSyncBootstrapWriteBatches,
   type MemoDetail,
   type MemoSummary,
   type Notebook,
-  type SqliteSearchClause,
   type TagSummary,
 } from "@edgeever/shared/mobile-native";
 import * as SQLite from "expo-sqlite";
@@ -109,27 +106,29 @@ export const listLocalTags = async (scope: string): Promise<{ tags: TagSummary[]
   return { tags: summarizeMobileTags(memos) };
 };
 
-const MOBILE_SEARCH_HAYSTACK_SQL =
-  "lower(COALESCE(NULLIF(title, ''), '无标题笔记') || ' ' || content_text || ' ' || tags_text)";
-
 export const listLocalMemos = async (scope: string, params: LocalMemoListParams): Promise<ListMemosResponse> => {
   const db = await getDatabase();
-  const baseConditions = ["scope = ?", "is_deleted = ?"];
-  const baseBinds: (string | number)[] = [scope, params.trash ? 1 : 0];
+  const conditions = ["scope = ?", "is_deleted = ?"];
+  const binds: (string | number)[] = [scope, params.trash ? 1 : 0];
 
   if (params.notebookIds?.length) {
-    baseConditions.push(`notebook_id IN (${params.notebookIds.map(() => "?").join(", ")})`);
-    baseBinds.push(...params.notebookIds);
+    conditions.push(`notebook_id IN (${params.notebookIds.map(() => "?").join(", ")})`);
+    binds.push(...params.notebookIds);
   } else if (params.notebookId) {
-    baseConditions.push("notebook_id = ?");
-    baseBinds.push(params.notebookId);
+    conditions.push("notebook_id = ?");
+    binds.push(params.notebookId);
+  }
+  if (params.q?.trim()) {
+    conditions.push("(title LIKE ? OR content_text LIKE ? OR tags_text LIKE ?)");
+    const q = `%${params.q.trim()}%`;
+    binds.push(q, q, q);
   }
   if (params.filter === "tagged") {
-    baseConditions.push("tags_text <> ''");
+    conditions.push("tags_text <> ''");
   } else if (params.filter === "untagged") {
-    baseConditions.push("tags_text = ''");
+    conditions.push("tags_text = ''");
   } else if (params.filter === "pinned") {
-    baseConditions.push("is_pinned = 1");
+    conditions.push("is_pinned = 1");
   }
 
   const orderBy = params.trash
@@ -148,77 +147,49 @@ export const listLocalMemos = async (scope: string, params: LocalMemoListParams)
   const tag = params.tag?.trim() ?? "";
   const limit = params.limit ?? 50;
   const offset = Math.max(0, params.offset ?? 0);
+  const whereSql = conditions.join(" AND ");
 
-  const runSearchQuery = async (searchClause: SqliteSearchClause | null): Promise<ListMemosResponse> => {
-    const conditions = searchClause ? [...baseConditions, searchClause.whereSql] : baseConditions;
-    const whereBinds = searchClause ? [...baseBinds, ...searchClause.binds] : baseBinds;
-    const whereSql = conditions.join(" AND ");
-    const effectiveOrderBy = searchClause?.coverageSql
-      ? `${searchClause.coverageSql} DESC, ${orderBy}`
-      : orderBy;
-    const orderBinds = searchClause?.coverageSql ? searchClause.coverageBinds : [];
-
-    if (tag) {
-      const rows = await db.getAllAsync<StoredMemoRow>(
-        `SELECT data_json FROM mobile_memos WHERE ${whereSql} ORDER BY ${effectiveOrderBy}`,
-        ...whereBinds,
-        ...orderBinds
-      );
-      const memos = filterLocalMemosByExactTag(
-        rows.flatMap((row) => {
-          try {
-            return [toMemoSummary(JSON.parse(row.data_json) as MemoDetail)];
-          } catch {
-            return [];
-          }
-        }),
-        tag
-      );
-      const page = memos.slice(offset, offset + limit);
-      return {
-        memos: page,
-        totalCount: memos.length,
-        nextCursor: offset + page.length < memos.length ? String(offset + page.length) : null,
-      };
-    }
-
-    const countRow = await db.getFirstAsync<{ count: number }>(
-      `SELECT COUNT(*) AS count FROM mobile_memos WHERE ${whereSql}`,
-      ...whereBinds
-    );
-    const totalCount = countRow?.count ?? 0;
-    if (totalCount === 0) {
-      return { memos: [], totalCount: 0, nextCursor: null };
-    }
+  if (tag) {
     const rows = await db.getAllAsync<StoredMemoRow>(
-      `SELECT data_json FROM mobile_memos WHERE ${whereSql} ORDER BY ${effectiveOrderBy} LIMIT ? OFFSET ?`,
-      ...whereBinds,
-      ...orderBinds,
-      limit,
-      offset
+      `SELECT data_json FROM mobile_memos WHERE ${whereSql} ORDER BY ${orderBy}`,
+      ...binds
     );
-    const nextOffset = offset + rows.length;
-
+    const memos = filterLocalMemosByExactTag(
+      rows.flatMap((row) => {
+        try {
+          return [toMemoSummary(JSON.parse(row.data_json) as MemoDetail)];
+        } catch {
+          return [];
+        }
+      }),
+      tag
+    );
+    const page = memos.slice(offset, offset + limit);
     return {
-      memos: rows.map((row) => toMemoSummary(JSON.parse(row.data_json) as MemoDetail)),
-      totalCount,
-      nextCursor: nextOffset < totalCount ? String(nextOffset) : null,
+      memos: page,
+      totalCount: memos.length,
+      nextCursor: offset + page.length < memos.length ? String(offset + page.length) : null,
     };
-  };
-
-  if (!params.q?.trim()) {
-    return runSearchQuery(null);
   }
 
-  const { strict, relaxed } = buildSqliteClientSearchClauses(
-    buildClientSearchPlan(params.q),
-    MOBILE_SEARCH_HAYSTACK_SQL
+  const countRow = await db.getFirstAsync<{ count: number }>(
+    `SELECT COUNT(*) AS count FROM mobile_memos WHERE ${whereSql}`,
+    ...binds
   );
-  const strictResult = await runSearchQuery(strict);
-  if ((strictResult.totalCount ?? strictResult.memos.length) > 0 || !relaxed) {
-    return strictResult;
-  }
-  return runSearchQuery(relaxed);
+  const rows = await db.getAllAsync<StoredMemoRow>(
+    `SELECT data_json FROM mobile_memos WHERE ${whereSql} ORDER BY ${orderBy} LIMIT ? OFFSET ?`,
+    ...binds,
+    limit,
+    offset
+  );
+  const totalCount = countRow?.count ?? rows.length;
+  const nextOffset = offset + rows.length;
+
+  return {
+    memos: rows.map((row) => toMemoSummary(JSON.parse(row.data_json) as MemoDetail)),
+    totalCount,
+    nextCursor: nextOffset < totalCount ? String(nextOffset) : null,
+  };
 };
 
 export const getLocalMemo = async (scope: string, memoId: string): Promise<MemoDetail | null> => {

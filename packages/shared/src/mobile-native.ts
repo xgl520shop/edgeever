@@ -23,7 +23,6 @@ export * from "./poster";
 export * from "./public-demo";
 export * from "./resource-links";
 export * from "./schemas";
-export * from "./search-segmentation";
 export * from "./sync";
 export * from "./table";
 export * from "./template-title";

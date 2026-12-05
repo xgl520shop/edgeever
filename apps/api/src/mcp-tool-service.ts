@@ -1,6 +1,5 @@
 import { requestPosterRender, readPosterRenderJob, posterRenderJob } from "./poster-render-service";
 import { applyPosterEdits, compilePosterMemo, posterCapabilities } from "./mcp-poster-tools";
-import { CONNECTOR_MCP_TOOL_NAMES, callConnectorMcpTool } from "./mcp-connector-tools";
 import { scheduleSearchBackfillFromContext } from "./memo-search-index";
 import { resolveObjectStorage } from "./object-storage";
 import { hasPosterDocumentMarker, hasWhiteboardDocumentMarker, parsePosterDocument, renderTemplateTitle, serializePosterDocument } from "@edgeever/shared";
@@ -306,13 +305,6 @@ export const callMcpTool = async (
 
   const assertBulkMemoAccess = (memoIds: string[], deletedState: 0 | 1, action: string) =>
     assertMemoNotebookWriteAccess(c.env.storage.db, auth.workspaceId, memoIds, notebookAccess, action, deletedState);
-
-  if (CONNECTOR_MCP_TOOL_NAMES.has(name)) {
-    return callConnectorMcpTool(c, auth, name, args, {
-      assertWorkspaceResourcesAllowed,
-      assertMcpMutationAllowed,
-    });
-  }
 
   switch (name) {
     case "get_current_user": {
